@@ -2199,7 +2199,14 @@ function renderBoost(){const el=document.getElementById("boost");if(!el)return;c
 /* ---------- coming up: future to-dos + reminders ---------- */
 const EARLY=[[1,"1 day before"],[2,"2 days before"],[3,"3 days before"],[7,"1 week before"]];
 let plEdit=null,plEarlySel=[],plEmailOn=true,plEmailEarly=false,plShow="upcoming";
-const remCfg=()=>{const u=window.BLOOM_REMINDER_URL||"",k=window.BLOOM_REMINDER_SECRET||"";return u&&!u.startsWith("PASTE")?{url:u,key:k}:null};
+const remCfg=()=>{const u=window.BLOOM_REMINDER_URL||"",k=window.BLOOM_REMINDER_SECRET||"";return u&&!u.startsWith("PASTE")?{url:u.trim(),key:k,bad:remLinkProblem(u.trim(),k)}:null};
+/* the script's replies can't be read from here, so catch a wrong link before sending */
+function remLinkProblem(u,k){
+  if(/\/library\//.test(u))return "This is a library link, which can’t receive reminders.";
+  if(/^https:\/\/script\.google\.com\/.*\/dev$/.test(u))return "This is a test link (/dev), which only works for you inside Google.";
+  if(!/^https:\/\/script\.google\.com\/(a\/)?([\w.-]+\/)?macros\/([\w.-]+\/)?s\/[\w-]+\/exec$/.test(u))return "This doesn’t look like a Web app link.";
+  if(!k.trim())return "The secret word (BLOOM_REMINDER_SECRET) is missing.";
+  return ""}
 const remEmail=()=>S.remEmail||window.__bloomEmail||"";
 const dDiff=k=>k?Math.round((new Date(k+"T12:00")-new Date(today+"T12:00"))/864e5):null;
 const fmtDay=k=>new Date(k+"T12:00").toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short"});
@@ -2261,7 +2268,7 @@ function renderPlans(){const el=document.getElementById("plList");if(!el)return;
   el.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openPlanForm(find(b.dataset.edit)));
   el.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>{delete find(b.dataset.undo).done;save();renderPlans();renderRemBanner();syncReminders()});
   el.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{const pl=find(b.dataset.del);if(!confirmDel(pl))return;S.plans=S.plans.filter(x=>x!==pl);save();renderPlans();renderRemBanner();syncReminders();toast("🗑️ Plan deleted")});
-  const cfg=remCfg();document.getElementById("plFoot").innerHTML=open.some(x=>x.email&&x.date)?(cfg&&remEmail()?`📧 Email reminders go to <b>${esc2(remEmail())}</b> on the morning of each date.`:`📧 Email reminders are off. <button class="link" id="plSet2">Set them up</button>`):"";
+  const cfg=remCfg();document.getElementById("plFoot").innerHTML=open.some(x=>x.email&&x.date)?(cfg&&cfg.bad?`⚠️ <b>Email reminders aren’t working:</b> the reminder setup needs fixing. <button class="link" id="plSet2">See how</button>`:cfg&&remEmail()?`📧 Email reminders go to <b>${esc2(remEmail())}</b> about 1 hour before the time you set, or at 7 AM if there’s no time.`:`📧 Email reminders are off. <button class="link" id="plSet2">Set them up</button>`):"";
   const s2=document.getElementById("plSet2");if(s2)s2.onclick=openRemSettings}
 let delArm=null;function confirmDel(pl){if(delArm===pl.id){delArm=null;return true}delArm=pl.id;toast("Tap 🗑️ again to delete");setTimeout(()=>{if(delArm===pl.id)delArm=null},2500);return false}
 /* reminders due today (on the date, or N days before it) */
@@ -2282,24 +2289,27 @@ function renderRemBanner(){const el=document.getElementById("remBanner");if(!el)
   if(!window.__remToasted){window.__remToasted=true;setTimeout(()=>toast(`🔔 ${items.length} reminder${items.length>1?"s":""} today`),900)}}
 /* email reminders: sync the list to your own Google Apps Script */
 let remTimer=null;
-function syncReminders(force){const cfg=remCfg(),em=remEmail();if(!cfg||!em)return Promise.resolve(false);clearTimeout(remTimer);
+function syncReminders(force){const cfg=remCfg(),em=remEmail();if(!cfg||cfg.bad||!em)return Promise.resolve(false);clearTimeout(remTimer);
   return new Promise(res=>{remTimer=setTimeout(()=>{const list=(S.plans||[]).filter(x=>!x.done&&x.date&&x.email&&dDiff(x.date)>=0).map(x=>({id:x.id,title:x.title,date:x.date,time:x.time||"",early:x.emailEarly?(x.early||[]):[]}));
     fetch(cfg.url,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({secret:cfg.key,email:em,action:"sync",tz:Intl.DateTimeFormat().resolvedOptions().timeZone,reminders:list})})
       .then(()=>{S.remSynced=Date.now();save();res(true)}).catch(()=>res(false))},force?0:1500)})}
 function openRemSettings(){const cfg=remCfg(),w=document.createElement("div");w.className="modalwrap";
   w.innerHTML=`<div class="modal" role="dialog" aria-modal="true"><button class="x" aria-label="Close">✕</button><div class="hi">📧</div><h2>Reminder settings</h2>
-    ${cfg?`<p>Bloom emails you on the morning of each planned date (and early, if you tick that). Emails come from your own Gmail through your reminder script.</p>
+    ${cfg&&cfg.bad?`<p><b>⚠️ Email reminders aren’t working</b><br>${cfg.bad}</p>
+      <p style="text-align:left">1. In Apps Script, open <b>Deploy → Manage deployments</b> and choose your <b>Web app</b>.<br>2. Copy its URL. It ends in <b>/exec</b>.<br>3. In <b>firebase-config.js</b>, check <b>BLOOM_REMINDER_URL</b> and <b>BLOOM_REMINDER_SECRET</b>, then commit.<br>4. Wait 2 minutes and reopen Bloom.</p>
+      <p>Your reminders still appear here in Bloom.</p>`
+    :cfg?`<p>Bloom emails you about 1 hour before the time you set, or at 7 AM if there’s no time (and early, if you tick that). Emails come from your own Gmail through your reminder script.</p>
       <label for="remEm">Send reminders to</label><input id="remEm" type="email" placeholder="you@example.com" value="${esc2(remEmail())}">
       <button class="btn" id="remSave">Save email</button><button class="btn ghost" id="remTest">Send a test email</button>
       <p class="err" id="remMsg"></p><p style="font-size:.82rem">Last synced: ${S.remSynced?new Date(S.remSynced).toLocaleString():"not yet"}</p>`
     :`<p>Email reminders need a one-time, free setup with Google Apps Script (about 10 minutes). Follow the steps in the setup guide, then add your script link to <b>firebase-config.js</b>.</p>
       <p>Until then, your reminders still appear right here in Bloom when you open it.</p>`}</div>`;
   document.body.appendChild(w);w.querySelector(".x").onclick=()=>w.remove();w.onclick=e=>{if(e.target===w)w.remove()};
-  if(!cfg)return;const m=w.querySelector("#remMsg"),ok=t=>{m.className="err ok";m.textContent=t},bad=t=>{m.className="err";m.textContent=t};
+  if(!cfg||cfg.bad)return;const m=w.querySelector("#remMsg"),ok=t=>{m.className="err ok";m.textContent=t},bad=t=>{m.className="err";m.textContent=t};
   const val=()=>{const v=w.querySelector("#remEm").value.trim();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)){bad("That email doesn’t look right.");return null}return v};
-  w.querySelector("#remSave").onclick=async()=>{const v=val();if(!v)return;S.remEmail=v;save();ok("Saving…");await syncReminders(true);ok("Saved ✓ Your reminders are synced.");renderPlans()};
+  w.querySelector("#remSave").onclick=async()=>{const v=val();if(!v)return;S.remEmail=v;save();ok("Saving…");const sent=await syncReminders(true);sent?ok("Saved ✓ Reminders sent to your script."):bad("Email saved, but Bloom couldn’t reach your reminder script. Check your internet and the link.");renderPlans()};
   w.querySelector("#remTest").onclick=async()=>{const v=val();if(!v)return;S.remEmail=v;save();ok("Sending…");
-    try{await fetch(cfg.url,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({secret:cfg.key,email:v,action:"test"})});ok("Test sent ✓ Check your inbox (and spam) in a minute.")}catch(e){bad("Couldn’t reach your reminder script. Check the link in firebase-config.js.")}}}
+    try{await fetch(cfg.url,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({secret:cfg.key,email:v,action:"test"})});ok("Request sent. If no email arrives in a minute (check spam), open Executions in your script to see why.")}catch(e){bad("Couldn’t reach your reminder script. Check the link in firebase-config.js.")}}}
 
 /* ---------- install as an app (PWA) ---------- */
 {const standalone=matchMedia("(display-mode: standalone)").matches||navigator.standalone===true;
